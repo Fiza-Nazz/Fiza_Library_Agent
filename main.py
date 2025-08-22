@@ -1,90 +1,122 @@
 import os
 from dotenv import load_dotenv
+from pydantic import BaseModel
 import google.generativeai as genai
 import ttkbootstrap as ttk
 from ttkbootstrap.constants import *
-from tkinter import scrolledtext, Canvas, Frame
+from tkinter import scrolledtext, Frame
 import tkinter as tk
 
 # 🔹 Load Gemini API key
 load_dotenv()
 genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
 
-# 🔹 Custom library data
+# 🔹 Pydantic User Model
+class User(BaseModel):
+    name: str
+    member_id: str
+
+# 🔹 Book Database
 books = {
-    "Guman Poetry": {"author": "Ali Khan", "available": True},
-    "Harry Potter": {"author": "J.K. Rowling", "available": True},
-    "The Alchemist": {"author": "Paulo Coelho", "available": True},
-    "Python Programming": {"author": "John Zelle", "available": True},
-    "To Kill a Mockingbird": {"author": "Harper Lee", "available": False},
-    "1984": {"author": "George Orwell", "available": True},
-    "The Great Gatsby": {"author": "F. Scott Fitzgerald", "available": False},
-    "Clean Code": {"author": "Robert C. Martin", "available": True},
-    "Rich Dad Poor Dad": {"author": "Robert Kiyosaki", "available": True},
-    "Web Development Basics": {"author": "Jane Doe", "available": True}
+    "Guman Poetry": {"author": "Ali Khan", "available": True, "copies": 5},
+    "Harry Potter": {"author": "J.K. Rowling", "available": True, "copies": 3},
+    "The Alchemist": {"author": "Paulo Coelho", "available": True, "copies": 4},
+    "Python Programming": {"author": "John Zelle", "available": True, "copies": 6},
+    "To Kill a Mockingbird": {"author": "Harper Lee", "available": False, "copies": 0},
+    "1984": {"author": "George Orwell", "available": True, "copies": 2},
+    "The Great Gatsby": {"author": "F. Scott Fitzgerald", "available": False, "copies": 0},
+    "Clean Code": {"author": "Robert C. Martin", "available": True, "copies": 5},
+    "Rich Dad Poor Dad": {"author": "Robert Kiyosaki", "available": True, "copies": 3},
+    "Web Development Basics": {"author": "Jane Doe", "available": True, "copies": 4}
 }
 
-# 🔹 Handoff Agents
-def handoff_agent_1(user_input):
-    return f"[Handoff Agent 1] Sorry, I couldn't understand '{user_input}'. Please contact library staff."
+# 🔹 SDK Decorators
+def function_tool(func):
+    return func
 
-def handoff_agent_2(user_input):
-    return f"[Handoff Agent 2] Forwarding your query '{user_input}' to library support team."
+def input_guardrail(func):
+    def wrapper(user_input, *args, **kwargs):
+        if not any(word in user_input.lower() for word in ["book", "author", "available", "library", "timing", "hours", "borrow"]):
+            return "❌ Sorry, I can only answer library-related questions."
+        return func(user_input, *args, **kwargs)
+    return wrapper
 
-# 🔹 Python functions
-def check_book_availability(title):
+# 🔹 Function Tools
+@function_tool
+def search_book_tool(title: str):
+    if title in books:
+        return f"'{title}' exists in our library collection."
+    return f"'{title}' not found in library."
+
+@function_tool
+def check_availability_tool(title: str, user: User):
+    if not user.member_id.upper().startswith("M"):
+        return "⚠️ Only registered members can check availability."
     book = books.get(title)
     if book:
-        return "Available " if book["available"] else "Not available ❌"
+        return f"{title} is {'Available ✅' if book['available'] else 'Not available ❌'}, Copies: {book['copies']}"
     return "Book not found"
 
-def get_author(title):
-    book = books.get(title)
-    if book:
-        return book["author"]
-    return "Book not found"
+@function_tool
+def library_timings_tool():
+    return "Library Timings: Mon-Fri: 9am - 6pm | Sat: 10am - 4pm | Sun: Closed"
+
+# 🔹 Dynamic Instruction
+def dynamic_instruction(user: User):
+    return f"Hello {user.name}! Welcome to Fiza Library Assistant. Ask me about books, authors, availability, or timings."
+
+# 🔹 RunContextWrapper
+class RunContextWrapper:
+    def __init__(self, user: User):
+        self.user = user
+
+# 🔹 Runner
+class Runner:
+    @staticmethod
+    def run_sync(agent_func, user_input, context: RunContextWrapper):
+        return agent_func(user_input, context.user)
 
 # 🔹 Main Library Agent
-def library_agent(user_input):
-    user_input_lower = user_input.lower()
-
-    # Detect book title from user input
+@input_guardrail
+def library_agent(user_input: str, user: User):
+    lower_input = user_input.lower()
+    
+    # Check for library timings
+    if "timing" in lower_input or "hours" in lower_input:
+        return library_timings_tool()
+    
+    # Detect book title
     title_found = None
     for title in books.keys():
-        if title.lower() in user_input_lower:
+        if title.lower() in lower_input:
             title_found = title
             break
+    
+    if title_found:
+        if any(word in lower_input for word in ["available", "borrow", "copies"]):
+            return check_availability_tool(title_found, user)
+        elif any(word in lower_input for word in ["author", "written"]):
+            return f"The author of '{title_found}' is {books[title_found]['author']}."
+        else:
+            return search_book_tool(title_found)
+    
+    return "❌ Sorry, I couldn't understand your query. Ask about books, authors, or library timings."
 
-    if not title_found:
-        return handoff_agent_1(user_input) + "\n" + handoff_agent_2(user_input)
-
-    # Keywords for detection
-    availability_keywords = ["available", "do you have", "can i borrow", "is it available", "borrow"]
-    author_keywords = ["author", "who wrote", "who is the author", "written by"]
-
-    if any(k in user_input_lower for k in availability_keywords):
-        return check_book_availability(title_found)
-    elif any(k in user_input_lower for k in author_keywords):
-        return get_author(title_found)
-    else:
-        return handoff_agent_1(user_input) + "\n" + handoff_agent_2(user_input)
-
-# 🔹 Enhanced Tkinter GUI
+# 🔹 Tkinter GUI
 class LibraryApp:
-    def __init__(self, root):
+    def __init__(self, root, user: User):
         self.root = root
+        self.user = user
         self.root.title("Fiza Library Assistant")
         self.root.geometry("900x700")
         self.root.minsize(800, 600)
 
-        # Apply ttkbootstrap theme
         style = ttk.Style("flatly")
         style.configure("Custom.TFrame", background="#f5f5f5")
         style.configure("Custom.TLabel", font=("Georgia", 12), background="#f5f5f5")
         style.configure("Chat.TLabel", font=("Georgia", 11), wraplength=400)
         style.configure("Sidebar.TButton", font=("Georgia", 10), padding=5)
 
-        # Main frame
         self.main_frame = Frame(self.root, bg="#e8f5e9")
         self.main_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -92,16 +124,16 @@ class LibraryApp:
         header_frame = ttk.Frame(self.main_frame, style="Custom.TFrame")
         header_frame.pack(fill=tk.X, pady=10)
         ttk.Label(header_frame, text="Fiza Library Assistant", font=("Georgia", 24, "bold"), foreground="#2e7d32").pack()
-        ttk.Label(header_frame, text="Discover knowledge, explore worlds, and ignite your curiosity", font=("Georgia", 12, "italic"), foreground="#4caf50").pack()
+        ttk.Label(header_frame, text=dynamic_instruction(self.user), font=("Georgia", 12, "italic"), foreground="#4caf50").pack()
 
-        # Content frame (sidebar + chat)
+        # Content frame
         content_frame = ttk.Frame(self.main_frame, style="Custom.TFrame")
         content_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
         # Sidebar
         sidebar = ttk.Frame(content_frame, width=250, style="Custom.TFrame")
         sidebar.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
-        ttk.Label(sidebar, text=" Available Books", font=("Georgia", 14, "bold"), style="Custom.TLabel").pack(pady=10)
+        ttk.Label(sidebar, text="Available Books", font=("Georgia", 14, "bold"), style="Custom.TLabel").pack(pady=10)
         for book in books.keys():
             btn = ttk.Button(sidebar, text=book, style="Sidebar.TButton", command=lambda b=book: self.input_field.insert(tk.END, b))
             btn.pack(fill=tk.X, padx=5, pady=2)
@@ -110,9 +142,10 @@ class LibraryApp:
         chat_frame = ttk.Frame(content_frame, style="Custom.TFrame")
         chat_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.chat_area = scrolledtext.ScrolledText(chat_frame, height=20, wrap=tk.WORD, font=("Georgia", 11), bg="#ffffff", fg="#1a3c34", relief=tk.FLAT, padx=15, pady=15)
+        self.chat_area = scrolledtext.ScrolledText(chat_frame, height=20, wrap=tk.WORD, font=("Georgia", 11),
+                                                   bg="#ffffff", fg="#1a3c34", relief=tk.FLAT, padx=15, pady=15)
         self.chat_area.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-        self.chat_area.insert(tk.END, "Welcome to the Fiza Library Assistant! Ask about a book or click one from the sidebar.\n")
+        self.chat_area.insert(tk.END, f"Welcome {self.user.name}! Ask about a book, author, availability, or library timings.\n")
         self.chat_area.config(state="disabled")
 
         # Input frame
@@ -123,13 +156,13 @@ class LibraryApp:
         self.input_field.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         self.input_field.bind("<Return>", self.handle_submit)
 
-        send_button = ttk.Button(input_frame, text="Send ", style="success.TButton", command=self.handle_submit)
+        send_button = ttk.Button(input_frame, text="Send", style="success.TButton", command=self.handle_submit)
         send_button.pack(side=tk.RIGHT)
 
         # Footer
-        ttk.Label(self.main_frame, text="Type 'exit' to quit | Powered by Nature Library", font=("Georgia", 10), foreground="#666", style="Custom.TLabel").pack(pady=5)
+        ttk.Label(self.main_frame, text="Type 'exit' to quit | Powered by Fiza Library Assistant", font=("Georgia", 10),
+                  foreground="#666", style="Custom.TLabel").pack(pady=5)
 
-        # Configure chat tags
         self.chat_area.tag_configure("user", foreground="#2e7d32", font=("Georgia", 11, "bold"), justify="right")
         self.chat_area.tag_configure("bot", foreground="#1a3c34", background="#e8f5e9", lmargin1=10, lmargin2=10)
         self.chat_area.tag_configure("error", foreground="#d32f2f", background="#ffebee")
@@ -145,8 +178,9 @@ class LibraryApp:
             self.root.after(1000, self.root.quit)
             return
         self.display_message(f"You: {user_input}", "user")
-        response = library_agent(user_input)
-        self.display_message(f" Assistant: {response}", "bot")
+        context = RunContextWrapper(self.user)
+        response = Runner.run_sync(library_agent, user_input, context)
+        self.display_message(f"Assistant: {response}", "bot")
         self.input_field.delete(0, tk.END)
 
     def display_message(self, message, msg_type):
@@ -157,8 +191,9 @@ class LibraryApp:
 
 # 🔹 Main Program
 def main():
+    user = User(name="Fiza", member_id="M12345")
     root = ttk.Window(themename="flatly")
-    app = LibraryApp(root)
+    app = LibraryApp(root, user)
     root.mainloop()
 
 if __name__ == "__main__":
